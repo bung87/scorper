@@ -1,3 +1,4 @@
+import std/[mimetypes]
 import netunit
 {.push used.}
 const HttpRequestBufferSize {.intdefine.} = 2.Kb
@@ -9,3 +10,5 @@ const HttpServer {.strdefine.} = "scorper"
 const GzipEnable {.booldefine.} = true
 const TimeOut {.intdefine.} = 300
 {.pop.}
+
+const mimeDb* = newMimetypes()

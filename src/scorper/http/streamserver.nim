@@ -112,33 +112,97 @@ proc genericHeaders(headers = newHttpHeaders()): lent HttpHeaders {.tags: [TimeE
     headers.Server HttpServer
   return headers
 
-func getExt*(req: ImpRequest, mime: string): string {.inline.} =
-  result = req.server.mimeDb.getExt(mime, default = "")
+func getExt*( mime: string): string {.inline.} =
+  result = mimeDb.getExt(mime, default = "")
 
-func getMimetype*(req: ImpRequest, ext: string): string {.inline.} =
-  result = req.server.mimeDb.getMimetype(ext, default = "")
+func getMimetype*( ext: string): string {.inline.} =
+  result = mimeDb.getMimetype(ext, default = "")
 
-macro acceptMime*(req: ImpRequest, ext: untyped, headers: HttpHeaders, body: untyped) =
+iterator acceptMimesIter(accept: string): string =
+  let parser = accpetParser()
+  var mimes = newSeq[tuple[mime: string, q: float, extro: int, typScore: int]]()
+  {.cast(raises: []), gcsafe.}:
+    let matched = parser.match(accept, mimes)
+  if matched.ok:
+    for item in mimes:
+      {.cast(raises: []).}:
+        let ext = getExt(item.mime)
+        if ext.len > 0:
+          yield ext
+
+macro acceptMime*(req: ImpRequest,  body: untyped) =
   ## Responds to the req respect client's accept
   ## Automatically set headers content type to corresponding accept mime, when none matched, change it to other mime yourself
-  result = quote do:
-    var mimes = newSeq[tuple[mime: string, q: float, extro: int, typScore: int]]()
-    let accept: string = req.headers.getOrDefault("accept", @["text/plain"].HttpHeaderValues)
-    var r: MatchResult[char]
-    try:
-      {.cast(gcsafe).}:
-        r = req.server.privAccpetParser.match(accept, mimes)
-    except CatchableError, Exception:
-      await req.respError(Http500, headers)
-      return
-    var ext {.inject.}: string
-    if r.ok:
-      for item in mimes.mitems:
-        ext = req.getExt(item.mime)
-        headers.ContentType item.mime
-        `body`
-    else:
-      `body`
+  expectKind body,nnkStmtList
+  expectKind body[0],nnkCaseStmt
+  var matched = genSym(nskvar)
+  let ext = body[0][0]
+  expectKind ext, nnkIdent
+  let extInject = nnkPragmaExpr.newTree(
+      ext,
+      nnkPragma.newTree(
+        ident("inject")
+      )
+    )
+  expectKind body[0][^1],nnkElse
+  var stmts = copyNimTree(body)
+  var cases = stmts[0][1 .. ^2]
+  for n in mitems(cases):
+    if n.kind == nnkOfBranch:
+      n[^1].add nnkAsgn.newTree(matched, ident("true"))
+      n[^1].add nnkBreakStmt.newTree(newEmptyNode())
+  var newCases = nnkCaseStmt.newTree(ext)
+  for n in cases:
+    newCases.add n
+  let accept = newIdentNode("accept")
+  result = nnkStmtList.newTree(
+    nnkLetSection.newTree(
+    nnkIdentDefs.newTree(
+      accept,
+      newIdentNode("string"),
+      nnkCall.newTree(
+        nnkDotExpr.newTree(
+          nnkDotExpr.newTree(
+            newIdentNode("req"),
+            newIdentNode("headers")
+          ),
+          newIdentNode("getOrDefault")
+        ),
+        newLit("accept"),
+        nnkDotExpr.newTree(
+          nnkPrefix.newTree(
+            newIdentNode("@"),
+            nnkBracket.newTree(
+              newLit("text/plain")
+            )
+          ),
+          newIdentNode("HttpHeaderValues")
+        )
+      )
+    )
+  ),
+    nnkVarSection.newTree(
+      nnkIdentDefs.newTree(
+        matched,
+        newEmptyNode(),
+        ident("false"),
+      )
+    ),
+    nnkForStmt.newTree(
+      extInject,
+      newCall(bindSym("acceptMimesIter"), accept),
+      newCases
+    ),
+    nnkIfStmt.newTree(
+      nnkElifBranch.newTree(
+        nnkPrefix.newTree(
+          ident("not"),
+          matched
+        ),
+        body[0][^1][0]
+      )
+    )
+  )
 
 func gzip*(req: ImpRequest): bool {.inline.} = GzipEnable and req.headers.getOrDefault("Accept-Encoding").contains("gzip")
 
@@ -435,7 +499,7 @@ proc sendFile*(req: ImpRequest, filepath: string, extroHeaders: HttpHeaders = ne
   for key, val in extroHeaders:
     meta.unsafeGet.headers[key] = val
   var (_, _, ext) = splitFile(filepath)
-  let mime = req.server.mimeDb.getMimetype(ext)
+  let mime = mimeDb.getMimetype(ext)
   let rangeImpRequest = req.headers.hasKey("Range")
   var parseRangeOk = false
   var ranges = newSeq[tuple[starts: int, ends: int]]()
@@ -530,7 +594,7 @@ proc serveStatic*(req: Request) {.async.} =
       await req.respError(Http404)
       return
     var (_, _, ext) = splitFile(absPath)
-    let mime = cast[ImpRequest](req).server.mimeDb.getMimetype(ext)
+    let mime = mimeDb.getMimetype(ext)
     meta.unsafeGet.headers.ContentType mime
     meta.unsafeGet.headers.AcceptRanges "bytes"
     var msg = generateHeaders(meta.unsafeGet.headers, Http200)
@@ -628,19 +692,25 @@ proc defaultErrorHandle(req: ImpRequest, err: ref Exception | HttpError; headers
   if req.responded:
     return
   let code = when err is HttpError: err.code.HttpCode else: Http500 #
-  acceptMime(req, ext, headers):
+  acceptMime(req):
     case ext
     of "json":
       var s: string
       toUgly(s, %* {"error": err.msg})
+      headers.ContentType "application/json"
       await req.respError(code, s, headers)
     of "js":
       let cbName: string = req.url.query["callback"]
       var s: string
       toUgly(s, %* {"error": err.msg})
+      headers.ContentType "text/javascript"
       await req.respError(code, fmt"""{cbName}({s});""", headers)
-    of "html": await req.respError(code, err.msg, headers)
-    of "txt": await req.respError(code, err.msg, headers)
+    of "html":
+      headers.ContentType "text/html"
+      await req.respError(code, err.msg, headers)
+    of "txt":
+      headers.ContentType "text/plain"
+      await req.respError(code, err.msg, headers)
     else:
       headers.ContentType "text/plain"
       await req.respError(Http400, err.msg, headers)
@@ -906,7 +976,6 @@ proc serve*(address: string,
             cache: TLSSessionCache = nil,
             ) {.async.} =
   var server = Scorper(kind: CbKind.cb)
-  server.mimeDb = newScorperMimetypes()
   server.callback = callback
   server.maxBody = maxBody
   let address = initTAddress(address)
