@@ -54,4 +54,4 @@ jobs:
       run: nimble install -y
 
     - name: Test
-      run: nimble -y --silent test
+      run: nimble -y test
