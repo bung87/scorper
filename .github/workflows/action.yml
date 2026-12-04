@@ -50,6 +50,7 @@ jobs:
       with:
         nim-version: ${{ matrix.nim-version }}
         use-nightlies: true
+        repo-token: ${{ secrets.GITHUB_TOKEN }}
 
     - name: Install Packages
       run: nimble install -y
