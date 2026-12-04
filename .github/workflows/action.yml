@@ -51,7 +51,13 @@ jobs:
         nim-version: ${{ matrix.nim-version }}
 
     - name: Install Packages
-      run: nimble install -y
+      shell: bash
+      run: |
+        if [ "${{ matrix.nim-version }}" = "2.0.0" ]; then
+          # bearssl >= 0.3.1 requires nim >= 2.2.12; pin the last compatible version
+          nimble install -y bearssl@0.2.13
+        fi
+        nimble install -y
 
     - name: Test
       run: nimble -y --silent test
