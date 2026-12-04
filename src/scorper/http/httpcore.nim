@@ -321,7 +321,6 @@ proc getCookie*(headers: HttpHeaders, key: string): string = headers.cookies.get
 
 when isMainModule:
   from sequtils import map, concat
-  from re import re, split, findAll
   import macros, os
   const TPL = """
 
@@ -340,7 +339,7 @@ proc $1*(headers: HttpHeaders): HttpHeaderValues {.inline.} =
 
 """
   proc splitByDelimiter(key: string): seq[string] =
-    return split(key, re"(-|_|/|\s)")
+    return split(key, Whitespace + {'-', '_', '/'})
   proc camelize(key: string): string =
     let parts = key.splitByDelimiter
     let capitalizedParts = map(parts[1..parts.len - 1], capitalizeAscii)
