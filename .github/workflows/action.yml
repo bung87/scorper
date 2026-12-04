@@ -49,6 +49,7 @@ jobs:
       uses: jiro4989/setup-nim-action@v2
       with:
         nim-version: ${{ matrix.nim-version }}
+        use-nightlies: true
 
     - name: Install Packages
       run: nimble install -y
